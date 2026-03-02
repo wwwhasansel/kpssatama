@@ -7,12 +7,14 @@ import tempfile
 
 app = Flask(__name__)
 
-DATA_FOLDER = "data"  # PDF klasörlerinin bulunduğu ana klasör
+# determine base directory so data paths are absolute
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DATA_FOLDER = os.path.join(BASE_DIR, "data")  # PDF klasörlerinin bulunduğu ana klasör
 
 def analiz_et(yil, donem, egitim_turu, aranan_kod):
     # Determine which periods to search
     donemler = []
-    
+
     if donem == "all":
         # Scan data folder for available periods with format yil_donem
         try:
@@ -39,24 +41,31 @@ def analiz_et(yil, donem, egitim_turu, aranan_kod):
         tablo2_yolu = os.path.join(klasor, "tablo2.pdf")
         minmax_yolu = os.path.join(klasor, "minmax.pdf")
 
+        # skip the period if PDF files are missing
         if not os.path.exists(tablo2_yolu) or not os.path.exists(minmax_yolu):
+            print(f"Skipping period {donem_val}: missing files")
             continue  # skip if PDFs don't exist for this period
 
         # 1️⃣ Extract scores from Min-Max PDF
         puan_verileri = {}
-        with pdfplumber.open(minmax_yolu) as pdf:
-            for page in pdf.pages:
-                table = page.extract_table()
-                if table:
-                    for row in table:
-                        clean_row = [str(c).strip() if c else "" for c in row]
-                        if clean_row and len(clean_row[0]) == 9 and clean_row[0].isdigit():
-                            kod = clean_row[0]
-                            puan_verileri[kod] = {
-                                "Kontenjan": clean_row[3],
-                                "Min_Puan": clean_row[-2],
-                                "Max_Puan": clean_row[-1]
-                            }
+        try:
+            with pdfplumber.open(minmax_yolu) as pdf:
+                for page in pdf.pages:
+                    table = page.extract_table()
+                    if table:
+                        for row in table:
+                            clean_row = [str(c).strip() if c else "" for c in row]
+                            if clean_row and len(clean_row[0]) == 9 and clean_row[0].isdigit():
+                                kod = clean_row[0]
+                                puan_verileri[kod] = {
+                                    "Kontenjan": clean_row[3],
+                                    "Min_Puan": clean_row[-2],
+                                    "Max_Puan": clean_row[-1]
+                                }
+        except Exception as e:
+            print(f"Error reading minmax PDF {minmax_yolu}: {e}")
+            continue
+        print(f"puan_verileri count={len(puan_verileri)} for period {donem_val}")
 
         # 2️⃣ Find code in Tablo2
         with pdfplumber.open(tablo2_yolu) as pdf:
@@ -105,6 +114,7 @@ def index():
         sort_by = request.form.get("sort_by") or None
         sort_order = request.form.get("sort_order") or "asc"
 
+        print(f"POST received: yil={yil}, donem={donem}, egitim={egitim_turu}, kod={kod}, sort_by={sort_by}, sort_order={sort_order}")
         tablo = analiz_et(yil, donem, egitim_turu, kod)
 
         # apply sorting if requested and results exist
@@ -122,6 +132,14 @@ def index():
             temp = tempfile.NamedTemporaryFile(delete=False, suffix=".xlsx")
             df.to_excel(temp.name, index=False)
             excel_path = temp.name
+        # temizleme: eski geçici dosyaların birikmesini engelle
+        # (basit bir yaklaşım, prod ortamında daha sağlam strateji gerekir)
+        for fn in os.listdir(tempfile.gettempdir()):
+            if fn.endswith('.xlsx') and fn != os.path.basename(excel_path):
+                try:
+                    os.remove(os.path.join(tempfile.gettempdir(), fn))
+                except Exception:
+                    pass
 
         # AJAX isteği için sadece sonuç parçasını döndür
         if request.headers.get('X-Requested-With') == 'XMLHttpRequest':

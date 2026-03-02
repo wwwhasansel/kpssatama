@@ -101,6 +101,9 @@
             // clear results and show overlay
             resultsDiv.innerHTML = '';
             overlay.style.display = 'flex';
+            // disable submit to prevent double submit
+            var submitBtn = form.querySelector('button[type=submit]');
+            if (submitBtn) submitBtn.disabled = true;
             startCountdown(60);
             fetch('/', {
                 method: 'POST',
@@ -119,6 +122,11 @@
             .finally(function() {
                 overlay.style.display = 'none';
                 stopCountdown();
+                if (submitBtn) submitBtn.disabled = false;
+                // if no results returned, show message
+                if (!resultsDiv.innerHTML.trim()) {
+                    resultsDiv.innerHTML = '<p>Sonuç bulunamadı.</p>';
+                }
             });
         }
 
@@ -150,7 +158,8 @@
             }
         }
 
-        window.addEventListener('load', function() {
+        // attach form handler as soon as DOM ready (safer than load)
+        document.addEventListener('DOMContentLoaded', function() {
             var spinner = document.getElementById('spinner');
             var overlay = document.getElementById('overlay');
             var form = document.getElementById('searchForm');
@@ -161,8 +170,10 @@
             }
 
             if (form && overlay && resultsDiv) {
+                console.log('attaching submit handler');
                 form.addEventListener('submit', function(ev) {
                     ev.preventDefault();
+                    console.log('form submit intercepted');
                     submitWithSort('', '');
                 });
             }
