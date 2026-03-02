@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <title>PDF Kod Arama Sistemi</title>
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+    <!-- spinner shown until page fully loaded -->
+    <div id="spinner">
+        <div class="spinner-circle"></div>
+    </div>
+
+    <!-- overlay shown during form submission -->
+    <div id="overlay">
+        <div class="spinner-circle"></div>
+        <div>Lütfen bekleyiniz...</div>
+        <div id="estimated-time">Tahmini süre: <span id="countdown">01:00</span></div>
+    </div>
+
+    <div class="container">
+        <h1>PDF Kod Arama Sistemi</h1>
+
+        <form id="searchForm" method="post">
+            <div class="form-grid">
+                <div class="field">
+                    <label for="yil">Yıl</label>
+                    <select id="yil" name="yil" required>
+                        <option value="2024">2024</option>
+                        <option value="2025">2025</option>
+                    </select>
+                </div>
+                <div class="field">
+                    <label for="donem">Dönem</label>
+                    <select id="donem" name="donem" required>
+                        <option value="1">1. Dönem</option>
+                        <option value="2">2. Dönem</option>
+                        <option value="all">Tüm Dönemler</option>
+                    </select>
+                </div>
+                <div class="field">
+                    <label for="egitim">Eğitim Türü</label>
+                    <select id="egitim" name="egitim" required>
+                        <option value="lisans">Lisans</option>
+                        <option value="onlisans">Önlisans</option>
+                    </select>
+                </div>
+                <div class="field">
+                    <label for="kod">ÖSYM Kodu</label>
+                    <input id="kod" type="text" name="kod" required>
+                </div>
+            </div>
+
+            <button type="submit" class="submit-btn">Ara</button>
+        </form>
+        <div id="results">
+        {% if tablo %}
+            <h2>Sonuçlar</h2>
+            <table>
+                <tr>
+                    {% for key in tablo[0].keys() %}
+                        <th>{{ key }}</th>
+                    {% endfor %}
+                </tr>
+                {% for row in tablo %}
+                    <tr>
+                        {% for value in row.values() %}
+                            <td>{{ value }}</td>
+                        {% endfor %}
+                    </tr>
+                {% endfor %}
+            </table>
+            {% if excel_path %}
+                <a href="/download/{{ excel_path }}">Excel İndir</a>
+            {% endif %}
+        {% endif %}
+        </div>
+    </div>
+
+    <script>
+        function attachSortHandlers() {
+            var arrows = document.querySelectorAll('#results .sort-arrow');
+            arrows.forEach(function(arrow) {
+                arrow.addEventListener('click', function() {
+                    var col = this.dataset.col;
+                    var order = this.dataset.order;
+                    submitWithSort(col, order);
+                });
+            });
+        }
+
+        function submitWithSort(sortBy, sortOrder) {
+            var form = document.getElementById('searchForm');
+            var overlay = document.getElementById('overlay');
+            var resultsDiv = document.getElementById('results');
+            if (!form || !overlay || !resultsDiv) return;
+            // build new form data including current inputs plus sort params
+            var formData = new FormData(form);
+            formData.set('sort_by', sortBy);
+            formData.set('sort_order', sortOrder);
+            // clear results and show overlay
+            resultsDiv.innerHTML = '';
+            overlay.style.display = 'flex';
+            startCountdown(60);
+            fetch('/', {
+                method: 'POST',
+                body: formData,
+                headers: { 'X-Requested-With': 'XMLHttpRequest' }
+            })
+            .then(function(resp) { return resp.text(); })
+            .then(function(html) {
+                resultsDiv.innerHTML = html;
+                attachSortHandlers();
+            })
+            .catch(function(err) {
+                console.error(err);
+                resultsDiv.innerHTML = '<p style="color:red;">Hata oluştu. Lütfen tekrar deneyin.</p>';
+            })
+            .finally(function() {
+                overlay.style.display = 'none';
+                stopCountdown();
+            });
+        }
+
+        var countdownInterval;
+        function updateCountdownDisplay(sec) {
+            var min = Math.floor(sec/60);
+            var s = sec % 60;
+            document.getElementById('countdown').textContent =
+                String(min).padStart(2,'0') + ':' + String(s).padStart(2,'0');
+        }
+
+        function startCountdown(duration) {
+            var remaining = duration;
+            updateCountdownDisplay(remaining);
+            countdownInterval = setInterval(function() {
+                remaining--;
+                if (remaining < 0) {
+                    clearInterval(countdownInterval);
+                    return;
+                }
+                updateCountdownDisplay(remaining);
+            }, 1000);
+        }
+
+        function stopCountdown() {
+            if (countdownInterval) {
+                clearInterval(countdownInterval);
+                countdownInterval = null;
+            }
+        }
+
+        window.addEventListener('load', function() {
+            var spinner = document.getElementById('spinner');
+            var overlay = document.getElementById('overlay');
+            var form = document.getElementById('searchForm');
+            var resultsDiv = document.getElementById('results');
+
+            if (spinner) {
+                spinner.style.display = 'none';
+            }
+
+            if (form && overlay && resultsDiv) {
+                form.addEventListener('submit', function(ev) {
+                    ev.preventDefault();
+                    submitWithSort('', '');
+                });
+            }
+        });
+    </script>
+</body>
+</html>
