@@ -134,12 +134,14 @@ def index():
             excel_path = temp.name
         # temizleme: eski geçici dosyaların birikmesini engelle
         # (basit bir yaklaşım, prod ortamında daha sağlam strateji gerekir)
-        for fn in os.listdir(tempfile.gettempdir()):
-            if fn.endswith('.xlsx') and fn != os.path.basename(excel_path):
-                try:
-                    os.remove(os.path.join(tempfile.gettempdir(), fn))
-                except Exception:
-                    pass
+        if excel_path:
+            base = os.path.basename(excel_path)
+            for fn in os.listdir(tempfile.gettempdir()):
+                if fn.endswith('.xlsx') and fn != base:
+                    try:
+                        os.remove(os.path.join(tempfile.gettempdir(), fn))
+                    except Exception:
+                        pass
 
         # AJAX isteği için sadece sonuç parçasını döndür
         if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
