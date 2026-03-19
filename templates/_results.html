@@ -1,3 +1,7 @@
+{% if messages %}
+    <p class="message">{{ messages | join(' ') }}</p>
+{% endif %}
+
 {% if tablo %}
     <h2>Sonuçlar</h2>
     <table>
@@ -23,4 +27,6 @@
     {% if excel_path %}
         <a href="/download/{{ excel_path }}">Excel İndir</a>
     {% endif %}
+{% elif not messages %}
+    <p>Sonuç bulunamadı.</p>
 {% endif %}

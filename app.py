@@ -4,6 +4,7 @@ import pandas as pd
 import re
 import os
 import tempfile
+import json
 
 app = Flask(__name__)
 
@@ -11,7 +12,52 @@ app = Flask(__name__)
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_FOLDER = os.path.join(BASE_DIR, "data")  # PDF klasörlerinin bulunduğu ana klasör
 
+CACHE_FILE = os.path.join(BASE_DIR, "pdf_cache.json")
+
+# Cache for PDF tables to avoid re-reading on every request
+pdf_cache = {}
+
+def load_cache():
+    global pdf_cache
+    if os.path.exists(CACHE_FILE):
+        try:
+            with open(CACHE_FILE, 'r', encoding='utf-8') as f:
+                pdf_cache = json.load(f)
+        except Exception as e:
+            print(f"Cache yüklenirken hata: {e}")
+            pdf_cache = {}
+
+def save_cache():
+    try:
+        with open(CACHE_FILE, 'w', encoding='utf-8') as f:
+            json.dump(pdf_cache, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        print(f"Cache kaydedilirken hata: {e}")
+
+def get_pdf_tables(pdf_path):
+    if pdf_path not in pdf_cache:
+        tables = []
+        try:
+            with pdfplumber.open(pdf_path) as pdf:
+                for page in pdf.pages:
+                    table = page.extract_table()
+                    if table:
+                        tables.extend(table)
+        except Exception as e:
+            print(f"Error reading {pdf_path}: {e}")
+            tables = []
+        pdf_cache[pdf_path] = tables
+        save_cache()  # Save after loading new PDF
+    return pdf_cache[pdf_path]
+
+# Load cache on startup
+load_cache()
+
 def analiz_et(yil, donem, egitim_turu, aranan_kod):
+    # normalize input
+    aranan_kod = (aranan_kod or "").strip()
+    messages = []
+
     # Determine which periods to search
     donemler = []
 
@@ -26,77 +72,95 @@ def analiz_et(yil, donem, egitim_turu, aranan_kod):
                     parts = item.split("_")
                     if len(parts) == 2 and parts[1].isdigit():
                         donemler.append(parts[1])
-            donemler.sort()  # Sort numerically
+            donemler.sort(key=int)  # Sort numerically
         except Exception as e:
-            print(f"Error scanning data folder: {e}")
-            return []
+            messages.append(f"Veri klasörü taranırken hata oluştu: {e}")
+            return [], messages
     else:
         donemler = [donem]
     
     final_list = []
+
+    if not aranan_kod:
+        messages.append("Lütfen aramak istediğiniz kodu girin.")
+        return final_list, messages
     
     for donem_val in donemler:
-        # PDF file paths - PDFs are directly in yil_donem folder
+        # determine base folder for this period
         klasor = os.path.join(DATA_FOLDER, f"{yil}_{donem_val}")
-        tablo2_yolu = os.path.join(klasor, "tablo2.pdf")
-        minmax_yolu = os.path.join(klasor, "minmax.pdf")
+        if not os.path.isdir(klasor):
+            messages.append(f"{yil}_{donem_val} klasörü bulunamadı.")
+            continue
 
-        # skip the period if PDF files are missing
-        if not os.path.exists(tablo2_yolu) or not os.path.exists(minmax_yolu):
-            print(f"Skipping period {donem_val}: missing files")
-            continue  # skip if PDFs don't exist for this period
+        # support both direct PDF placement (e.g. 2025_1/) and nested by education type (e.g. 2025_2/lisans/)
+        candidates = [os.path.join(klasor, egitim_turu)] if egitim_turu else []
+        candidates.append(klasor)
+
+        tablo2_yolu = None
+        minmax_yolu = None
+        used_folder = None
+        for cand in candidates:
+            cand_tablo2 = os.path.join(cand, "tablo2.pdf")
+            cand_minmax = os.path.join(cand, "minmax.pdf")
+            if os.path.exists(cand_tablo2) and os.path.exists(cand_minmax):
+                tablo2_yolu = cand_tablo2
+                minmax_yolu = cand_minmax
+                used_folder = cand
+                break
+
+        if not tablo2_yolu or not minmax_yolu:
+            messages.append(f"{yil}_{donem_val} için '{egitim_turu}' veya ana klasörde tablo2/minmax PDF bulunamadı.")
+            continue
 
         # 1️⃣ Extract scores from Min-Max PDF
         puan_verileri = {}
         try:
-            with pdfplumber.open(minmax_yolu) as pdf:
-                for page in pdf.pages:
-                    table = page.extract_table()
-                    if table:
-                        for row in table:
-                            clean_row = [str(c).strip() if c else "" for c in row]
-                            if clean_row and len(clean_row[0]) == 9 and clean_row[0].isdigit():
-                                kod = clean_row[0]
-                                puan_verileri[kod] = {
-                                    "Kontenjan": clean_row[3],
-                                    "Min_Puan": clean_row[-2],
-                                    "Max_Puan": clean_row[-1]
-                                }
+            minmax_tables = get_pdf_tables(minmax_yolu)
+            for row in minmax_tables:
+                clean_row = [str(c).strip() if c else "" for c in row]
+                if clean_row and len(clean_row[0]) == 9 and clean_row[0].isdigit():
+                    kod = clean_row[0]
+                    puan_verileri[kod] = {
+                        "Kontenjan": clean_row[3],
+                        "Min_Puan": clean_row[-2],
+                        "Max_Puan": clean_row[-1]
+                    }
         except Exception as e:
-            print(f"Error reading minmax PDF {minmax_yolu}: {e}")
+            messages.append(f"{minmax_yolu} okunurken hata oluştu: {e}")
             continue
-        print(f"puan_verileri count={len(puan_verileri)} for period {donem_val}")
-
         # 2️⃣ Find code in Tablo2
-        with pdfplumber.open(tablo2_yolu) as pdf:
-            for page in pdf.pages:
-                table = page.extract_table()
-                if table:
-                    for row in table:
-                        row_text = " ".join([str(c) for c in row if c]).replace('\n', ' ')
-                        if aranan_kod in row_text:
-                            kod_match = re.search(r'(\d{9})', row_text)
-                            if kod_match:
-                                kod = kod_match.group(1)
-                                if kod in puan_verileri:
-                                    il = str(row[3]).split('\n')[0] if len(row) > 3 else ""
-                                    ilce = str(row[4]).split('\n')[0] if len(row) > 4 else ""
-                                    if "SÖZLEŞMELİ" in il or "PERSONEL" in il:
-                                        il = str(row[4]).split('\n')[0] if len(row) > 4 else il
-                                        ilce = str(row[5]).split('\n')[0] if len(row) > 5 else "MERKEZ"
+        try:
+            tablo2_tables = get_pdf_tables(tablo2_yolu)
+            for row in tablo2_tables:
+                row_text = " ".join([str(c) for c in row if c]).replace('\n', ' ')
+                if aranan_kod in row_text:
+                    kod_match = re.search(r'(\d{9})', row_text)
+                    if kod_match:
+                        kod = kod_match.group(1)
+                        if kod in puan_verileri:
+                            il = str(row[3]).split('\n')[0] if len(row) > 3 else ""
+                            ilce = str(row[4]).split('\n')[0] if len(row) > 4 else ""
+                            if "SÖZLEŞMELİ" in il or "PERSONEL" in il:
+                                il = str(row[4]).split('\n')[0] if len(row) > 4 else il
+                                ilce = str(row[5]).split('\n')[0] if len(row) > 5 else "MERKEZ"
 
-                                    final_list.append({
-                                        "ÖSYM Kodu": kod,
-                                        "Kayıt no": str(row[1]).split('\n')[0],
-                                        "Kurum": str(row[2]).replace('\n', ' '),
-                                        "Pozisyon": il.strip(),
-                                        "İl": ilce.strip(),
-                                        "Kontenjan": puan_verileri[kod]["Kontenjan"],
-                                        "Min Puan": puan_verileri[kod]["Min_Puan"],
-                                        "Max Puan": puan_verileri[kod]["Max_Puan"]
-                                    })
+                            final_list.append({
+                                "ÖSYM Kodu": kod,
+                                "Kayıt no": str(row[1]).split('\n')[0],
+                                "Kurum": str(row[2]).replace('\n', ' '),
+                                "Pozisyon": il.strip(),
+                                "İl": ilce.strip(),
+                                "Kontenjan": puan_verileri[kod]["Kontenjan"],
+                                "Min Puan": puan_verileri[kod]["Min_Puan"],
+                                "Max Puan": puan_verileri[kod]["Max_Puan"]
+                            })
+        except Exception as e:
+            messages.append(f"{tablo2_yolu} okunurken hata oluştu: {e}")
+            continue
     
-    return final_list
+    if not final_list:
+        messages.append("Aranan kod için herhangi bir sonuç bulunamadı.")
+    return final_list, messages
 
 # Flask route
 @app.route("/", methods=["GET", "POST"])
@@ -105,6 +169,7 @@ def index():
     excel_path = None
     sort_by = None
     sort_order = None
+    messages = []
     if request.method == "POST":
         yil = request.form.get("yil")
         donem = request.form.get("donem")
@@ -115,7 +180,7 @@ def index():
         sort_order = request.form.get("sort_order") or "asc"
 
         print(f"POST received: yil={yil}, donem={donem}, egitim={egitim_turu}, kod={kod}, sort_by={sort_by}, sort_order={sort_order}")
-        tablo = analiz_et(yil, donem, egitim_turu, kod)
+        tablo, messages = analiz_et(yil, donem, egitim_turu, kod)
 
         # apply sorting if requested and results exist
         if tablo and sort_by:
@@ -145,10 +210,10 @@ def index():
 
         # AJAX isteği için sadece sonuç parçasını döndür
         if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
-            return render_template("_results.html", tablo=tablo, excel_path=excel_path)
+            return render_template("_results.html", tablo=tablo, excel_path=excel_path, messages=messages)
 
     return render_template("index.html", tablo=tablo, excel_path=excel_path,
-                           sort_by=sort_by, sort_order=sort_order)
+                           sort_by=sort_by, sort_order=sort_order, messages=messages)
 
 @app.route("/download/<path:excel_path>")
 def download(excel_path):
